@@ -29,6 +29,66 @@ static uint8_t GABSIOUnixWriteSIODATA8(struct GBASIODriver* driver, uint8_t valu
 static uint8_t GABSIOUnixReadSIODATA8(struct GBASIODriver* driver, uint8_t value);
 static void GBASIOUnixProcessEvents(struct mTiming* timing, void* context, uint32_t cyclesLate);
 
+static struct mTimingEvent profiling_event;
+
+static void print_stack_trace(struct ARMCore* cpu, uint32_t SP) {
+	// Ignore irq stack
+	if (SP >= 0x030000a0 && SP <= (0x030000a0+400)) {
+		return;
+	}
+	// Ignore idle stack
+	if (SP >= 0x030004d0 && SP <= 0x03000570) {
+		return;
+	}
+	bool abort = false;
+	do {
+		uint32_t value = GBAView32(cpu, SP);
+		if (value == 0x77777777) {
+			abort = true;
+			break;
+		}
+		if ((value > 0x8000000) && (value < 0x8100000)) {
+			printf("0x%08X: 0x%08X\n", SP, value);
+		}
+		SP = SP + 4;
+	} while (SP < 0x3008000);
+
+	if (abort) {
+		printf("Found the stackmarker at 0x%08X\n", SP);
+	} else {
+		puts("Stackpointer went out of bounds :(");
+	}
+}
+
+static void GBAProfilerProcessEvents(struct mTiming* timing, void* context, uint32_t cyclesLate) {
+	struct GBA* gba = (struct GBA*) context;
+	uint32_t PC = gba->cpu->gprs[ARM_PC];
+	uint32_t FP = gba->cpu->gprs[11];
+	uint32_t SP = gba->cpu->gprs[ARM_SP];
+
+	print_stack_trace(gba->cpu, SP);
+	// if (PC != 0x080006F6) {
+	// 	puts("Profiling:");
+	// 	printf(" PC 0x%08X\n", PC);
+	// 	printf(" FP 0x%08X\n", FP);
+	// 	printf(" PC FP[-0] 0x%08X\n",  GBAView32(gba->cpu, FP-0));
+	// 	printf(" LR FP[-1] 0x%08X\n",  GBAView32(gba->cpu, FP-4));
+	// 	printf(" SP FP[-2] 0x%08X\n",  GBAView32(gba->cpu, FP-8));
+	// 	printf(" FP FP[-3] 0x%08X\n",  GBAView32(gba->cpu, FP-12));
+	// }
+	mTimingSchedule(timing, &profiling_event, 10000);
+}
+
+static void setupProfiling(struct GBA* gba) {
+	profiling_event.context = gba;
+	profiling_event.name = "Profiling";
+	profiling_event.callback = GBAProfilerProcessEvents;
+	profiling_event.priority = 0x81;
+	puts("init profiling");
+	mTimingDeschedule(&gba->timing, &profiling_event);
+	mTimingSchedule(&gba->timing, &profiling_event, 160000000);
+}
+
 static inline char _convert(uint32_t in, uint8_t offset) {
 	char value = (char) ((in >> (8 * offset)) & 0xff);
 	if (value == 0x00) {
@@ -44,10 +104,10 @@ static inline char _convert(uint32_t in, uint8_t offset) {
 }
 
 static inline void _print_fifo(uint32_t fifo, unsigned offset, uint8_t value, char * name) {
-	printf("%s: [%c|%c|%c|%c](%u), value: %c\n",
-		name,
-		_convert(fifo, 3), _convert(fifo, 2), _convert(fifo, 1), _convert(fifo, 0),
-		offset, value);
+	// printf("%s: [%c|%c|%c|%c](%u), value: %c\n",
+	// 	name,
+	// 	_convert(fifo, 3), _convert(fifo, 2), _convert(fifo, 1), _convert(fifo, 0),
+	// 	offset, value);
 }
 
 static inline uint8_t _fifo_pop(uint32_t *fifo, unsigned *offset) {
@@ -180,6 +240,7 @@ static void GBASIOUnixReset(struct GBASIODriver* driver) {
 	unix->peer_socket = 0;
 	mTimingDeschedule(&unix->siodriver.p->p->timing, &unix->event);
 	mTimingSchedule(&unix->siodriver.p->p->timing, &unix->event, 0);
+	setupProfiling(driver->p->p);
 }
 
 static void GBASIOUnixSetMode(struct GBASIODriver* driver, enum GBASIOMode mode) {
@@ -199,7 +260,7 @@ static int GBASIOUnixConnectedDevices(struct GBASIODriver* driver) {
 
 static uint16_t GBASIOUnixWriteSIOCNT(struct GBASIODriver* driver, uint16_t value) {
 	struct GBASIOUnix * unix = (struct GBASIOUnix *) driver;
-	siocnt_uart_t *uart = (siocnt_uart_t *) &value;
+	//siocnt_uart_t *uart = (siocnt_uart_t *) &value;
 
 	/*
 	printf("Baud rate: %u\n", sio_uart_baud[uart->baud]);

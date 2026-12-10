@@ -31,7 +31,12 @@ static void GBASIOUnixProcessEvents(struct mTiming* timing, void* context, uint3
 
 static struct mTimingEvent profiling_event;
 
+static int profiling_fd = 0;
+
 static void print_stack_trace(struct ARMCore* cpu, uint32_t SP) {
+	if (profiling_fd == 0 || profiling_fd == -1) {
+		return;
+	}
 	// Ignore irq stack
 	if (SP >= 0x030000a0 && SP <= (0x030000a0+400)) {
 		return;
@@ -40,6 +45,10 @@ static void print_stack_trace(struct ARMCore* cpu, uint32_t SP) {
 	if (SP >= 0x030004d0 && SP <= 0x03000570) {
 		return;
 	}
+
+	dprintf(profiling_fd, "0x%08X\n", cpu->gprs[ARM_PC]);
+	dprintf(profiling_fd, "0x%08X\n", cpu->gprs[ARM_LR]);
+
 	bool abort = false;
 	do {
 		uint32_t value = GBAView32(cpu, SP);
@@ -49,9 +58,12 @@ static void print_stack_trace(struct ARMCore* cpu, uint32_t SP) {
 		}
 		if ((value > 0x8000000) && (value < 0x8100000)) {
 			printf("0x%08X: 0x%08X\n", SP, value);
+			dprintf(profiling_fd, "0x%08X\n", value);
 		}
 		SP = SP + 4;
 	} while (SP < 0x3008000);
+
+	dprintf(profiling_fd, "0x%08X\n-\n", SP);
 
 	if (abort) {
 		printf("Found the stackmarker at 0x%08X\n", SP);
@@ -85,6 +97,13 @@ static void setupProfiling(struct GBA* gba) {
 	profiling_event.callback = GBAProfilerProcessEvents;
 	profiling_event.priority = 0x81;
 	puts("init profiling");
+	profiling_fd = open("/tmp/mgba.profiling/mgba.profiling", O_CREAT | O_WRONLY, S_IRUSR | S_IWUSR);
+	if (profiling_fd == 0) {
+		puts("Dafuq?");
+	}
+	if (profiling_fd == -1) {
+		printf("Couldn't open file for profiling: %s", strerror(errno));
+	}
 	mTimingDeschedule(&gba->timing, &profiling_event);
 	mTimingSchedule(&gba->timing, &profiling_event, 160000000);
 }
